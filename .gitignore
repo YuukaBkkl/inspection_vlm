@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# 模型权重与数据（不入库）
+models/*.safetensors
+models/*/bin
+data/videos/*
+!data/videos/.gitkeep
+data/images/*
+!data/images/.gitkeep
+
+# 运行产物
+outputs/*
+!outputs/.gitkeep
+
+# IDE / 系统
+.vscode/
+.idea/
+.DS_Store

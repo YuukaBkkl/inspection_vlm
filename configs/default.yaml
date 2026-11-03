@@ -1,0 +1,26 @@
+# 全局运行配置（键名先定骨架，值待实现阶段调参）
+
+# 视频输入：本地文件路径 / 摄像头索引(0) / rtsp:// URL
+video_source: "data/videos/test2.mp4"
+
+capture:
+  pace_realtime: true       # 本地视频按 video_sec 对齐墙钟模拟实时流；摄像头/RTSP 设 false
+
+sampler:
+  interval_sec: 1.0          # 固定时间间隔采样（首版唯一筛选策略）
+
+queues:
+  frames_maxsize: 8          # frames -> 推理 worker 有界队列
+  drop_policy: "drop_oldest" # 队列满时丢弃最旧帧
+
+inference:
+  model_path: "models/SmolVLM-256M-Instruct"
+  device: "cuda"             # cuda / cpu，cuda 不可用时引擎自动回退 cpu
+  max_new_tokens: 50         # 实际运行 token 上限（引擎 init 默认 50 仅作兜底）
+
+output:
+  results_dir: "outputs/results"   # 结构化 JSON 落盘目录
+  reports_dir: "outputs/reports"   # 巡检报告输出目录
+
+logging:
+  level: "INFO"

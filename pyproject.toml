@@ -1,0 +1,22 @@
+[project]
+name = "robot-inspection-vlm"
+version = "0.1.0"
+description = "电场巡检场景下的端侧 VLM 视频巡检流水线（SmolVLM）"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "opencv-python",
+    "numpy",
+    "pillow",
+    "pyyaml",
+    "transformers",
+    "torch",
+    "accelerate",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["robot_inspection_vlm*"]

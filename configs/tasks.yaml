@@ -1,0 +1,14 @@
+# 巡检任务定义（首版单任务；任务级调度暂不实现，此文件仅承载定义格式）
+# 语言策略：prompt 与输出均为英文，中文报告由后处理阶段映射生成
+tasks:
+  safety_inspection:
+    prompt_en: >-
+      Describe the scene in this image from an electrical substation
+      inspection perspective. Report any visible personnel, equipment
+      abnormalities, or safety hazards.
+    output_schema:            # 后处理解析的目标字段
+      task: str
+      description: str
+      risk_level: int          # 0-3
+      findings: list[str]
+      model_status: str        # success / parse_error / timeout
