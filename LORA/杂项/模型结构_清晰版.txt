@@ -1,0 +1,71 @@
+═══════════════════════════════════════════════════════════════════
+  smolVLM-256M  │  Idefics3ForConditionalGeneration
+═══════════════════════════════════════════════════════════════════
+  关键维度速览：
+    • 视觉编码器维度 ...... 768
+    • 文本解码器维度 ...... 576
+    • 视觉 Transformer 层数  12
+    • 文本 Transformer 层数  30
+    • 词表大小 .............. 49,280
+    • 连接器投影 ............ 12288 → 576
+═══════════════════════════════════════════════════════════════════
+
+Idefics3ForConditionalGeneration
+│
+├── model: Idefics3Model
+│   │
+│   ├── 【视觉编码器】vision_model: Idefics3VisionTransformer
+│   │   │
+│   │   ├── embeddings: Idefics3VisionEmbeddings
+│   │   │   ├── patch_embedding    Conv2d(3, 768, kernel=(16,16), stride=(16,16))
+│   │   │   └── position_embedding Embedding(1024, 768)
+│   │   │
+│   │   ├── encoder: Idefics3Encoder
+│   │   │   └── layers: ModuleList ── 12 × Idefics3EncoderLayer
+│   │   │       │
+│   │   │       ├── self_attn: Idefics3VisionAttention
+│   │   │       │   ├── k_proj     Linear(768 → 768,  bias=True)
+│   │   │       │   ├── v_proj     Linear(768 → 768,  bias=True)
+│   │   │       │   ├── q_proj     Linear(768 → 768,  bias=True)
+│   │   │       │   └── out_proj   Linear(768 → 768,  bias=True)
+│   │   │       │
+│   │   │       ├── layer_norm1    LayerNorm(768, eps=1e-6)
+│   │   │       │
+│   │   │       ├── mlp: Idefics3VisionMLP
+│   │   │       │   ├── activation_fn  GELUTanh()
+│   │   │       │   ├── fc1             Linear(768 → 3072, bias=True)
+│   │   │       │   └── fc2             Linear(3072 → 768, bias=True)
+│   │   │       │
+│   │   │       └── layer_norm2    LayerNorm(768, eps=1e-6)
+│   │   │
+│   │   └── post_layernorm         LayerNorm(768, eps=1e-6)
+│   │
+│   ├── 【连接器】connector: Idefics3Connector
+│   │   └── modality_projection: Idefics3SimpleMLP
+│   │       └── proj              Linear(12288 → 576, bias=False)
+│   │
+│   └── 【文本解码器】text_model: LlamaModel
+│       │
+│       ├── embed_tokens           Embedding(49280, 576, padding_idx=2)
+│       │
+│       ├── layers: ModuleList ── 30 × LlamaDecoderLayer
+│       │   │
+│       │   ├── self_attn: LlamaAttention
+│       │   │   ├── q_proj         Linear(576 → 576,  bias=False)
+│       │   │   ├── k_proj         Linear(576 → 192,  bias=False)  ← KV 头 ÷3
+│       │   │   ├── v_proj         Linear(576 → 192,  bias=False)  ← KV 头 ÷3
+│       │   │   └── o_proj         Linear(576 → 576,  bias=False)
+│       │   │
+│       │   ├── mlp: LlamaMLP
+│       │   │   ├── gate_proj     Linear(576 → 1536, bias=False)
+│       │   │   ├── up_proj       Linear(576 → 1536, bias=False)
+│       │   │   ├── down_proj     Linear(1536 → 576, bias=False)
+│       │   │   └── act_fn        SiLUActivation()
+│       │   │
+│       │   ├── input_layernorm              LlamaRMSNorm(576, eps=1e-5)
+│       │   └── post_attention_layernorm     LlamaRMSNorm(576, eps=1e-5)
+│       │
+│       ├── norm                   LlamaRMSNorm(576, eps=1e-5)
+│       └── rotary_emb             LlamaRotaryEmbedding()
+│
+└── lm_head                       Linear(576 → 49280, bias=False)

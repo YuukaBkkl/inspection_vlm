@@ -1,0 +1,19 @@
+{
+  "name": "inspecsafe_v1_power",
+  "description": "电力巡检场景 VLM 微调数据集，从 InspecSafe-V1 筛选",
+  "total_samples": 869,
+  "train_samples": 656,
+  "test_samples": 213,
+  "risk_level_distribution": {
+    "Level01": 33,
+    "Level02": 68,
+    "Level03": 1,
+    "Normal": 767
+  },
+  "data_type_distribution": {
+    "Normal_data": 767,
+    "Anomaly_data": 102
+  },
+  "image_size": "variable (SmolVLM processor handles resizing)",
+  "format": "JSONL with image + text instruction-response pairs"
+}

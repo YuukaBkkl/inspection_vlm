@@ -36,14 +36,7 @@ VideoCapture      SmolVLM
 | `utils/` | 工具：线程安全日志等 |
 
 ## 已确认的设计决策
-
-1. **语言策略**：模型侧英文 prompt + 英文输出，中文报告由后处理阶段映射生成。
-2. **调度范围**：仅帧级调度（入队 / 限流 / 丢最旧帧），暂不做任务级（多 prompt）调度。
-3. **帧筛选**：首版只实现 sampler，selector 留接口。
-4. **队列**：1 个有界队列（frames），满时丢最旧帧；后处理由 worker 内联回调完成，暂不设独立队列。
-5. **线程模型**：双线程生产者-消费者（采集 / 推理）；模型加载一次常驻显存。
-
-详细推导见 [初步方案.md](初步方案.md)。
+实时更新在 确定的方案.md 文件中
 
 ## 目录结构
 
@@ -56,12 +49,32 @@ robot_inspection_vlm/          # 仓库根
 ├── outputs/                   # 运行产物（结构化结果、报告）
 ├── scripts/                   # 辅助脚本
 ├── robot_inspection_vlm/      # Python 包（同名的源码包）
-└── tests/
+├── tests/
+└── LORA/                      # SmolVLM LoRA 微调（数据集构建 + 训练）
 ```
+
+## LoRA 微调
+
+`LORA/` 是 SmolVLM-256M-Instruct 在电力巡检场景上的 LoRA 微调模块，包含从数据集构建到训练的完整链路：
+
+- `data/inspecsafe_v1/`：从 InspecSafe-V1 筛选的电力巡检数据集（图片 + JSONL 标注）
+- `scripts/filter_power_dataset.py`：从原始数据集筛选并生成训练用 JSONL
+- `scripts/validate_dataset.py`：数据集完整性校验
+- `scripts/train_lora.py`：LoRA 训练实现
+- `configs/training.yaml`：训练配置（超参、LoRA 参数、目标模块）
+- `main.py`：训练入口
+
+详见 [LORA/README.md](LORA/README.md)。
 
 ## 使用
 
 ```bash
 pip install -e .
 python -m robot_inspection_vlm.main   # 框架搭建期，入口尚未接通
+
+# LoRA 微调
+cd LORA
+python scripts/filter_power_dataset.py    # 构建数据集
+python scripts/validate_dataset.py       # 校验数据集
+python main.py --config configs/training.yaml   # 开始训练
 ```

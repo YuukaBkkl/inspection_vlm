@@ -19,6 +19,17 @@ data/images/*
 outputs/*
 !outputs/.gitkeep
 
+# LoRA 微调模块
+# 训练输出（LoRA adapter、tokenizer、smoke_test 等产物）
+LORA/outputs/*
+!LORA/outputs/.gitkeep
+# 数据集图片（869 张 jpg 二进制，不入库；通过 filter_power_dataset.py 重新生成）
+LORA/data/*/images/
+LORA/data/*/images/*
+!LORA/data/*/images/.gitkeep
+# IDE 截图缓存
+LORA/.screenshots/
+
 # IDE / 系统
 .vscode/
 .idea/

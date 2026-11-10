@@ -1,0 +1,89 @@
+# SmolVLM-256M LoRA 微调配置
+
+# ============================================================
+# 模型配置
+# ============================================================
+model:
+  # 模型路径（单引号避免 Windows 反斜杠转义问题）
+  model_path: 'D:\Git\xidian\SmolVLM-256M-Instruct'
+  # 模型加载参数
+  dtype: "bfloat16"
+  # sdpa = Flash Attention，显存从 O(seq²) 降为 O(seq×block)，训练必用
+  attn_implementation: "sdpa"
+
+# ============================================================
+# LoRA 配置
+# ============================================================
+lora:
+  r: 8
+  lora_alpha: 16
+  lora_dropout: 0.15
+  bias: "none"
+  init_lora_weights: true
+
+  # 目标模块（语言分支）
+  language_targets:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+  # 目标模块（视觉分支）
+  vision_targets:
+    - "out_proj"
+    - "fc1"
+    - "fc2"
+
+# ============================================================
+# 数据集配置
+# ============================================================
+data:
+  # 数据集根目录
+  dataset_root: "data/inspecsafe_v1"
+  # 标注文件
+  train_annotations: "data/inspecsafe_v1/annotations/train.jsonl"
+  test_annotations: "data/inspecsafe_v1/annotations/test.jsonl"
+  # 图片根目录
+  image_root: "data/inspecsafe_v1"
+
+# ============================================================
+# 训练超参数
+# ============================================================
+training:
+  # 学习率
+  learning_rate: 1.0e-4
+  # 批次大小（4070 8GB 安全值）
+  batch_size: 2
+  # 梯度累积步数（有效 batch = 2 * 8 = 16）
+  gradient_accumulation_steps: 8
+  # 训练轮数
+  num_epochs: 3
+  # 最大序列长度
+  max_seq_length: 512
+  # 预热步数
+  warmup_steps: 20
+  # 权重衰减
+  weight_decay: 0.01
+  # 最大梯度范数
+  max_grad_norm: 1.0
+  # 日志步数
+  logging_steps: 10
+  # 评估步数
+  eval_steps: 50
+  # 保存步数
+  save_steps: 200
+  # 输出目录
+  output_dir: "outputs/lora_train"
+  # 混合精度
+  fp16: false
+  bf16: true
+
+# ============================================================
+# 硬件配置
+# ============================================================
+device:
+  # 自动选择 cuda 或 cpu
+  auto: true
