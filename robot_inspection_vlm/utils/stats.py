@@ -1,4 +1,4 @@
-"""流水线性能统计：线程安全的计数器，记录采集/采样/推理/延迟/丢帧指标。
+"""流水线性能统计：线程安全的计数器，记录采集/采样/筛选/推理/延迟/丢帧指标。
 
 设计原则：
 - 计数器只累加，不覆盖，由最终 summary() 统一换算；
@@ -20,6 +20,9 @@ class PipelineStats:
         self._lock = threading.Lock()
         self.capture_count = 0            # 采集帧总数
         self.sample_count = 0             # 采样入队帧数
+        self.selector_count = 0           # 经过内容筛选器的帧数
+        self.selector_time_sum = 0.0      # 内容筛选耗时累加（秒）
+        self.selector_kept_count = 0      # 内容筛选判定保留的帧数
         self.inference_count = 0          # 成功推理帧数
         self.inference_latency_sum = 0.0  # 推理耗时累加（秒）
         self.queue_wait_sum = 0.0         # 队列等待累加（秒）
@@ -36,6 +39,14 @@ class PipelineStats:
         """采集线程每采样入队一帧调用一次。"""
         with self._lock:
             self.sample_count += 1
+
+    def record_selector(self, latency: float, kept: bool) -> None:
+        """内容筛选器每处理一帧调用一次，latency 为本次耗时（秒）。"""
+        with self._lock:
+            self.selector_count += 1
+            self.selector_time_sum += latency
+            if kept:
+                self.selector_kept_count += 1
 
     def set_capture_start(self, sec: float) -> None:
         """采集阶段开始时刻（source.open() 之后）。"""
@@ -63,13 +74,19 @@ class PipelineStats:
         """返回汇总指标字典，供日志打印与落盘。
 
         dropped: 队列丢帧数（来自 DropOldestQueue）
-        Capture FPS / Sampling FPS 的分母为采集阶段时长（capture_end - capture_start），
-        而非流水线总墙钟，以反映真实的采集速率。
+        capture_fps / keyframe_fps 的分母为采集阶段时长（capture_end - capture_start），
+        而非流水线总墙钟，以反映真实的采集与入队速率。
+
+        selector_fps 为纯处理耗时换算的吞吐（处理帧数 / 累计耗时），
+        用于评估筛选算法本身的处理能力，与视频解码速度无关。
         """
         with self._lock:
             n = self.inference_count
             cap = self.capture_count
             samp = self.sample_count
+            selector_count = self.selector_count
+            selector_time = self.selector_time_sum
+            selector_kept = self.selector_kept_count
 
             avg_infer = self.inference_latency_sum / n if n else 0
             avg_queue = self.queue_wait_sum / n if n else 0
@@ -93,13 +110,18 @@ class PipelineStats:
             pass
 
         return {
-            "capture_fps": round(cap / capture_dur, 2) if capture_dur else 0,
-            "sampling_fps": round(samp / capture_dur, 2) if capture_dur else 0,
+            # —— 采集与筛选（核心吞吐） ——
             "capture_duration_sec": round(capture_dur, 2),
+            "capture_fps": round(cap / capture_dur, 2) if capture_dur else 0,
+            "keyframe_fps": round(samp / capture_dur, 2) if capture_dur else 0,
+            "selector_kept": selector_kept,
+            "selector_fps": round(selector_count / selector_time, 1) if selector_time else 0,
+            # —— 推理与延迟 ——
             "inference_count": n,
             "inference_latency_avg_sec": round(avg_infer, 3),
-            "queue_wait_avg_sec": round(avg_queue, 3),
             "e2e_latency_avg_sec": round(avg_e2e, 3),
+            "queue_wait_avg_sec": round(avg_queue, 3),
+            # —— 队列与资源 ——
             "dropped_frames": dropped,
             "gpu_mem_gb": round(gpu_mem, 3),
             "gpu_mem_peak_gb": round(gpu_mem_peak, 3),

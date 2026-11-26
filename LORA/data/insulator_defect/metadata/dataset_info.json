@@ -1,0 +1,35 @@
+{
+  "name": "insulator_defect",
+  "source": "power_grid_inspection_powerllava_multiturn",
+  "description": "输电线路绝缘子缺陷诊断数据集（D2系列）",
+  "total_records": 1600,
+  "train_records": 1280,
+  "valid_records": 320,
+  "class_names": [
+    "Insulator",
+    "ls_broken",
+    "ls_flashed",
+    "ls_good"
+  ],
+  "class_stats": {
+    "Insulator": 1600,
+    "ls_broken": 812,
+    "ls_flashed": 824,
+    "ls_good": 1544
+  },
+  "defect_combos": {
+    "ls_flashed": 772,
+    "ls_broken": 760,
+    "ls_broken+ls_flashed": 52
+  },
+  "train": {
+    "count": 1280,
+    "defect": 1264,
+    "normal": 16
+  },
+  "valid": {
+    "count": 320,
+    "defect": 320,
+    "normal": 0
+  }
+}

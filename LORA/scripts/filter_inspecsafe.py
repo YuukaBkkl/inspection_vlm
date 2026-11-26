@@ -3,8 +3,8 @@
 构建 SmolVLM LoRA 微调所需的 JSONL 数据集。
 
 用法:
-    python scripts/filter_power_dataset.py
-    python scripts/filter_power_dataset.py --source-root <path> --target-root <path>
+    python scripts/filter_inspecsafe.py
+    python scripts/filter_inspecsafe.py --source-root <path> --target-root <path>
 """
 
 import argparse

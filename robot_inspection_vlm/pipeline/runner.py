@@ -1,7 +1,7 @@
 """流水线 runner：组装采集线程与推理线程，管理生命周期与优雅退出。
 
 线程模型（2 线程 1 队列）：
-- 采集线程（CaptureWorker）：VideoSource.read() -> 节拍对齐 -> sampler -> frames_queue.put()
+- 采集线程（CaptureWorker）：VideoSource.read() -> 节拍对齐 -> sampler(可选) -> selector(可选) -> frames_queue.put()
 - 推理线程（InferenceWorker）：frames_queue.get() -> engine.infer() -> result_handler()
 
 runner 仅负责线程生命周期管理：创建两个 Worker、启停线程、running 检查。
@@ -17,7 +17,9 @@ import threading
 from collections.abc import Callable
 
 from robot_inspection_vlm.capture.base import VideoSource
+from robot_inspection_vlm.frame.frame_item import FrameItem
 from robot_inspection_vlm.frame.sampler import IntervalSampler
+from robot_inspection_vlm.frame.selector import BaseSelector
 from robot_inspection_vlm.frame.worker import CaptureWorker
 from robot_inspection_vlm.inference.base import InferenceEngine
 from robot_inspection_vlm.inference.worker import InferenceWorker
@@ -35,17 +37,19 @@ class PipelineRunner:
     外部只需提供视频源、采样器、引擎、队列和结果回调。
     """
 
-    def __init__(self, source: VideoSource, sampler: IntervalSampler,
+    def __init__(self, source: VideoSource, sampler: IntervalSampler | None,
                  engine: InferenceEngine, prompt: str,
-                 result_handler: Callable[[dict], None] | None,
+                 result_handler: Callable[[dict, FrameItem], None] | None,
                  frames_queue: DropOldestQueue,
                  pace_realtime: bool = True,
-                 stats: PipelineStats | None = None) -> None:
+                 stats: PipelineStats | None = None,
+                 selector: BaseSelector | None = None) -> None:
         self._stop_event = threading.Event()
         self._capture_done = threading.Event()
 
         self._capture_worker = CaptureWorker(
-            source=source, sampler=sampler, frames_queue=frames_queue,
+            source=source, sampler=sampler, selector=selector,
+            frames_queue=frames_queue,
             stop_event=self._stop_event, capture_done=self._capture_done,
             pace_realtime=pace_realtime, stats=stats,
         )

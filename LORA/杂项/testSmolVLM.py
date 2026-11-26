@@ -7,8 +7,8 @@ from transformers.image_utils import load_image
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
-image_path = r"D:\Git\xidian\power-Level04-Wheeled-001942-001.jpg"
-model_path = r"D:\Git\xidian\thesis\models\SmolVLM-256M-Instruct"
+image_path = r"D:\Git\xidian\inspection_vlm\LORA\杂项\D2_000006140h.JPG"
+model_path = r"D:\Git\xidian\SmolVLM-256M-Instruct"
 
 # Load images
 image = load_image(image_path)
@@ -29,7 +29,7 @@ messages = [
         "role": "user",
         "content": [
             {"type": "image"},
-            {"type": "text", "text": "Can you describe this image?"}
+            {"type": "text", "text": "what's the situation of the device"}
         ]
     },
 ]
@@ -40,7 +40,7 @@ inputs = processor(text=prompt, images=[image], return_tensors="pt")
 inputs = inputs.to(DEVICE)  
 
 # Generate outputs
-generated_ids = model.generate(**inputs, max_new_tokens=50)
+generated_ids = model.generate(**inputs)
 generated_texts = processor.batch_decode(
     generated_ids,
     skip_special_tokens=True,

@@ -45,7 +45,7 @@ def main():
         config = apply_smoke_test(config)
         print("=" * 50)
         print("SMOKE TEST 模式已启用")
-        print("  batch_size=2, epochs=1, 无梯度累积")
+        print("  batch_size=1, epochs=1, 无梯度累积")
         print("  仅用于验证代码链路，不产生可用模型")
         print("=" * 50)
 

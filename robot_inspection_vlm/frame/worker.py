@@ -1,7 +1,12 @@
 """采集 worker：采集线程的执行主体。
 
-职责链：打开视频源 -> 逐帧读取 -> 实时节拍对齐 -> 采样过滤 -> 入队
--> EOF 或 stop -> 关闭视频源 -> capture_done。
+职责链：打开视频源 -> 逐帧读取 -> 实时节拍对齐 -> 时间采样（可选）
+-> 内容筛选（可选）-> 入队 -> EOF 或 stop -> 关闭视频源 -> capture_done。
+
+时间采样（sampler）与内容筛选（selector）均可单独关闭：
+- 仅 sampler：按固定时间间隔抽帧（原有行为）；
+- 仅 selector：逐帧做 EVLM 直方图相关性筛选，入队速率由内容变化决定；
+- 两者同时开启：先按时间闸门过滤，再做内容去重。
 
 实时节拍模拟（pace_realtime）：
 本地视频 cv2 会高速读完所有帧（~2s 读完 8s 视频），导致 wall_sec
@@ -18,6 +23,7 @@ import threading
 from robot_inspection_vlm.capture.base import VideoSource
 from robot_inspection_vlm.frame.frame_item import FrameItem
 from robot_inspection_vlm.frame.sampler import IntervalSampler
+from robot_inspection_vlm.frame.selector import BaseSelector
 from robot_inspection_vlm.pipeline.queues import DropOldestQueue
 from robot_inspection_vlm.utils.logger import get_logger
 from robot_inspection_vlm.utils.stats import PipelineStats
@@ -26,16 +32,18 @@ logger = get_logger(__name__)
 
 
 class CaptureWorker:
-    """采集线程单元：从视频源读帧、采样、入队。"""
+    """采集线程单元：从视频源读帧、采样、内容筛选、入队。"""
 
-    def __init__(self, source: VideoSource, sampler: IntervalSampler,
+    def __init__(self, source: VideoSource, sampler: IntervalSampler | None,
                  frames_queue: DropOldestQueue,
                  stop_event: threading.Event,
                  capture_done: threading.Event,
                  pace_realtime: bool = True,
-                 stats: PipelineStats | None = None) -> None:
+                 stats: PipelineStats | None = None,
+                 selector: BaseSelector | None = None) -> None:
         self._source = source
         self._sampler = sampler
+        self._selector = selector
         self._frames_queue = frames_queue
         self._stop_event = stop_event
         self._capture_done = capture_done
@@ -43,7 +51,7 @@ class CaptureWorker:
         self._stats = stats
 
     def run(self) -> None:
-        """线程主循环：open -> 读帧 -> 节拍对齐 -> 采样 -> 入队，直到 EOF 或 stop。"""
+        """线程主循环：open -> 读帧 -> 节拍对齐 -> 采样 -> 筛选 -> 入队，直到 EOF 或 stop。"""
         try:
             self._source.open()
             if self._stats:
@@ -64,12 +72,24 @@ class CaptureWorker:
                     if expected > now:
                         time.sleep(expected - now)  # ← 睡到 expected 那个时刻
 
-                if self._sampler.should_sample(frame):
-                    # 写入入队时间戳，推理线程据此计算 Queue Wait Time
-                    frame.enqueue_sec = time.time()
-                    self._frames_queue.put(frame)
+                if self._sampler is not None and not self._sampler.should_sample(frame):
+                    continue
+
+                if self._selector is not None:
+                    selector_start = time.perf_counter()
+                    keep = self._selector.select(frame)
                     if self._stats:
-                        self._stats.record_sample()
+                        self._stats.record_selector(
+                            time.perf_counter() - selector_start, keep
+                        )
+                    if not keep:
+                        continue
+
+                # 写入入队时间戳，推理线程据此计算 Queue Wait Time
+                frame.enqueue_sec = time.time()
+                self._frames_queue.put(frame)
+                if self._stats:
+                    self._stats.record_sample()
         except Exception:
             logger.exception("采集线程异常")
             self._stop_event.set()

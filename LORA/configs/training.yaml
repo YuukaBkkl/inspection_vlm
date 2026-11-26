@@ -8,7 +8,7 @@ model:
   model_path: 'D:\Git\xidian\SmolVLM-256M-Instruct'
   # 模型加载参数
   dtype: "bfloat16"
-  # sdpa = Flash Attention，显存从 O(seq²) 降为 O(seq×block)，训练必用
+  # sdpa = Flash Attention，显存从 O(seq²) 降为 O(seq×block)，具体后端由 PyTorch 自动选择
   attn_implementation: "sdpa"
 
 # ============================================================
@@ -54,15 +54,15 @@ data:
 # ============================================================
 training:
   # 学习率
-  learning_rate: 1.0e-4
-  # 批次大小（4070 8GB 安全值）
+  learning_rate: 5.0e-5
+  # 单次前向 micro-batch
   batch_size: 2
-  # 梯度累积步数（有效 batch = 2 * 8 = 16）
-  gradient_accumulation_steps: 8
-  # 训练轮数
-  num_epochs: 3
-  # 最大序列长度
-  max_seq_length: 512
+  # 梯度累积次数（有效 batch = 2 * 2 = 4）
+  gradient_accumulation_steps: 2
+  # 最大训练步数（去掉 epoch 概念，按 step 训练）
+  max_steps: 1000
+  # 最大序列长度  所有数据都不会被截断
+  max_seq_length: 1024
   # 预热步数
   warmup_steps: 20
   # 权重衰减
@@ -72,14 +72,13 @@ training:
   # 日志步数
   logging_steps: 10
   # 评估步数
-  eval_steps: 50
+  eval_steps: 100
   # 保存步数
-  save_steps: 200
+  save_steps: 100
   # 输出目录
   output_dir: "outputs/lora_train"
-  # 混合精度
-  fp16: false
-  bf16: true
+  # DataLoader 工作进程数（服务器可调高，本地留 2 即可）
+  num_workers: 2
 
 # ============================================================
 # 硬件配置

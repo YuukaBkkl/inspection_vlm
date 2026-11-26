@@ -54,7 +54,7 @@ inspecsafe_v1/
 ### 筛选数据集
 
 ```bash
-python scripts/filter_power_dataset.py
+python scripts/filter_inspecsafe.py
 ```
 
 ### 校验数据集

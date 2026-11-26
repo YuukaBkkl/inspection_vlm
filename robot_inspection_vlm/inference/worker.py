@@ -3,9 +3,8 @@
 职责链：从 frames 队列取 FrameItem -> 用英文 prompt 调用引擎
 -> 封装推理结果（含帧元数据与原始文本）-> 回调 result_handler。
 
-result_handler 为可注入的后处理钩子：本阶段内联调用（写 JSONL），
-未来后处理变重时可替换为推入 results 队列 + 独立线程消费，
-worker 内部逻辑无需改动。
+result_handler 为可注入的后处理钩子：本阶段内联调用（postprocess 写 JSONL +
+证据帧 + 报告），回调同时接收结果字典与原始帧，便于保存证据图。
 """
 
 import queue
@@ -25,7 +24,7 @@ class InferenceWorker:
     """消费 frames 队列、串行推理的线程单元。"""
 
     def __init__(self, engine: InferenceEngine, frames_queue,
-                 prompt: str, result_handler: Callable[[dict], None] | None,
+                 prompt: str, result_handler: Callable[[dict, FrameItem], None] | None,
                  stop_event: threading.Event,
                  capture_done: threading.Event,
                  stats: PipelineStats | None = None) -> None:
@@ -79,7 +78,7 @@ class InferenceWorker:
 
         record = self.make_result(frame, result, queue_wait, e2e, dequeue_sec, finish_sec)
         if self._result_handler:
-            self._result_handler(record)
+            self._result_handler(record, frame)
 
     def stop(self) -> None:
         """置位停止标志，线程在当前帧推理结束后退出。"""

@@ -23,10 +23,13 @@ outputs/*
 # 训练输出（LoRA adapter、tokenizer、smoke_test 等产物）
 LORA/outputs/*
 !LORA/outputs/.gitkeep
-# 数据集图片（869 张 jpg 二进制，不入库；通过 filter_power_dataset.py 重新生成）
+# 数据集图片（二进制不入库；通过 filter_inspecsafe.py / filter_insulator.py 重新生成）
 LORA/data/*/images/
 LORA/data/*/images/*
 !LORA/data/*/images/.gitkeep
+# 数据集标注（YOLO 标签文件，随数据集重新生成，不入库）
+LORA/data/*/labels/
+LORA/data/*/labels/*
 # IDE 截图缓存
 LORA/.screenshots/
 

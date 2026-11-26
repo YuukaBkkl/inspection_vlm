@@ -1,13 +1,19 @@
 # 全局运行配置（键名先定骨架，值待实现阶段调参）
 
 # 视频输入：本地文件路径 / 摄像头索引(0) / rtsp:// URL
-video_source: "data/videos/test2.mp4"
+video_source: "data/videos/power_concat_4.mp4"
 
 capture:
   pace_realtime: true       # 本地视频按 video_sec 对齐墙钟模拟实时流；摄像头/RTSP 设 false
 
 sampler:
-  interval_sec: 1.0          # 固定时间间隔采样（首版唯一筛选策略）
+  enabled: false            # 关闭后由 selector 逐帧做内容筛选
+  interval_sec: 1.0         # 固定时间间隔采样
+
+selector:
+  enabled: true              # EVLM 直方图相关性筛选（见 frame/selector.py）
+  threshold: 0.95            # Pearson 相关阈值 τ：ρ < τ 时保留
+  bins_per_channel: 8        # 每通道直方图 bin 数，8×8×8=512
 
 queues:
   frames_maxsize: 8          # frames -> 推理 worker 有界队列
@@ -19,8 +25,7 @@ inference:
   max_new_tokens: 50         # 实际运行 token 上限（引擎 init 默认 50 仅作兜底）
 
 output:
-  results_dir: "outputs/results"   # 结构化 JSON 落盘目录
-  reports_dir: "outputs/reports"   # 巡检报告输出目录
+  runs_dir: "outputs/runs"   # 每次运行独立目录：results.jsonl / report.md / evidence/
 
 logging:
   level: "INFO"

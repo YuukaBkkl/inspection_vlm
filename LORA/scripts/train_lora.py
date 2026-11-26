@@ -14,6 +14,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import json
 import torch
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -70,9 +71,10 @@ class PowerInspectionDataset(Dataset):
     def __getitem__(self, idx: int) -> dict:
         sample = self.samples[idx]
 
-        # 加载图片
+        # 加载图片（用 with 管理句柄，避免长训练中句柄占用）
         image_path = self.image_root / sample["image"]
-        image = Image.open(image_path).convert("RGB")
+        with Image.open(image_path) as img:
+            image = img.convert("RGB")
 
         instruction = sample["instruction"]
         response = sample["response"]
@@ -226,6 +228,21 @@ def setup_lora_model(config: dict, device: str) -> tuple:
     return model, processor
 
 
+def evaluate(model, test_loader, device) -> float:
+    """在测试集上计算平均 loss，用于训练过程中的验证。"""
+    model.eval()
+    total_loss = 0.0
+    num_batches = 0
+    with torch.no_grad():
+        for batch in test_loader:
+            batch = {k: v.to(device) for k, v in batch.items()}
+            outputs = model(**batch)
+            total_loss += outputs.loss.item()
+            num_batches += 1
+    model.train()
+    return total_loss / max(num_batches, 1)
+
+
 def train(config: dict):
     """训练主函数"""
     device_config = config["device"]
@@ -264,10 +281,13 @@ def train(config: dict):
 
     pad_token_id = processor.tokenizer.pad_token_id
 
+    num_workers = training_config.get("num_workers", 0)
+
     train_loader = DataLoader(
         train_dataset,
         batch_size=training_config["batch_size"],
         shuffle=True,
+        num_workers=num_workers,
         collate_fn=partial(collate_fn, pad_token_id=pad_token_id),
     )
 
@@ -275,6 +295,7 @@ def train(config: dict):
         test_dataset,
         batch_size=training_config["batch_size"],
         shuffle=False,
+        num_workers=num_workers,
         collate_fn=partial(collate_fn, pad_token_id=pad_token_id),
     )
 
@@ -286,84 +307,94 @@ def train(config: dict):
         weight_decay=training_config["weight_decay"],
     )
 
-    total_steps = (
-        len(train_loader)
-        * training_config["num_epochs"]
-        // training_config["gradient_accumulation_steps"]
-    )
+    # 按最大步数控制训练，去掉 epoch 概念
+    max_steps = training_config["max_steps"]
     scheduler = get_cosine_schedule_with_warmup(
         optimizer,
         training_config["warmup_steps"],
-        total_steps,
+        max_steps,
     )
 
-    # 训练循环
-    is_smoke = config.get("_smoke_test", False)
-    smoke_max_steps = 3 if is_smoke else 999999
-    print(f"\n开始训练: {training_config['num_epochs']} epochs, {total_steps} steps")
-    if is_smoke:
-        print(f"[SMOKE TEST] 限制最大步数: {smoke_max_steps}")
-    print(f"输出目录: {training_config['output_dir']}")
+    # 训练循环（按 step 训练，去掉 epoch 概念）
+    grad_accum = training_config["gradient_accumulation_steps"]
+    logging_steps = training_config["logging_steps"]
+    eval_steps = training_config["eval_steps"]
+    save_steps = training_config["save_steps"]
+
+    # 按日期时间建立独立子目录，避免每次训练覆盖同名文件
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    output_dir = Path(training_config["output_dir"]) / timestamp
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"\n开始训练: max_steps={max_steps}, 有效 batch={training_config['batch_size'] * grad_accum}")
+    print(f"输出目录: {output_dir}")
 
     model.train()
     global_step = 0
-    running_loss = 0.0
+    loss_sum = 0.0
+    loss_count = 0
 
-    output_dir = Path(training_config["output_dir"])
-    output_dir.mkdir(parents=True, exist_ok=True)
+    data_iter = iter(train_loader)
 
-    for epoch in range(training_config["num_epochs"]):
-        smoke_stopped = False
-        for batch_idx, batch in enumerate(train_loader):
-            if global_step >= smoke_max_steps:
-                print("[SMOKE TEST] 达到步数上限，提前结束")
-                smoke_stopped = True
-                break
+    while global_step < max_steps:
+        # 每个 step 累积 grad_accum 个 batch
+        for _ in range(grad_accum):
+            try:
+                batch = next(data_iter)
+            except StopIteration:
+                # 数据耗尽，重新迭代，循环使用训练样本
+                data_iter = iter(train_loader)
+                batch = next(data_iter)
             batch = {k: v.to(device) for k, v in batch.items()}
 
             # 前向传播
             outputs = model(**batch)
             loss = outputs.loss
 
-            # 反向传播
-            loss = loss / training_config["gradient_accumulation_steps"]
-            loss.backward()
-            running_loss += loss.item()
+            # 记录原始 loss（未缩放），用于日志统计
+            raw_loss = loss.item()
+            loss_sum += raw_loss
+            loss_count += 1
 
-            # 梯度累积
-            if (batch_idx + 1) % training_config["gradient_accumulation_steps"] == 0:
-                # 梯度裁剪
-                torch.nn.utils.clip_grad_norm_(
-                    trainable_params,
-                    training_config["max_grad_norm"],
-                )
-                optimizer.step()
-                scheduler.step()
-                optimizer.zero_grad()
-                global_step += 1
+            # 反向传播（loss 按累积步数缩放）
+            (loss / grad_accum).backward()
 
-            # 日志
-            if global_step % training_config["logging_steps"] == 0:
-                avg_loss = running_loss / (
-                    training_config["logging_steps"] * training_config["gradient_accumulation_steps"]
-                )
-                lr = scheduler.get_last_lr()[0]
-                print(
-                    f"  Epoch {epoch+1} Step {global_step}/{total_steps} "
-                    f"Loss={avg_loss:.4f} LR={lr:.2e}"
-                )
-                running_loss = 0.0
+        # 完成一次累积更新
+        torch.nn.utils.clip_grad_norm_(
+            trainable_params,
+            training_config["max_grad_norm"],
+        )
+        optimizer.step()
+        scheduler.step()
+        optimizer.zero_grad()
+        global_step += 1
 
-            # 保存
-            if global_step % training_config["save_steps"] == 0:
-                save_path = output_dir / f"checkpoint-{global_step}"
-                save_path.mkdir(parents=True, exist_ok=True)
-                model.save_pretrained(save_path)
-                processor.save_pretrained(save_path)
-                print(f"  保存检查点: {save_path}")
+        # 日志（统计原始 loss 均值）
+        if global_step % logging_steps == 0 or global_step == max_steps:
+            avg_loss = loss_sum / max(loss_count, 1)
+            lr = scheduler.get_last_lr()[0]
+            print(
+                f"  Step {global_step}/{max_steps} "
+                f"Loss={avg_loss:.4f} LR={lr:.2e}"
+            )
+            loss_sum = 0.0
+            loss_count = 0
 
-        if smoke_stopped:
-            break
+        # 定期验证
+        if global_step % eval_steps == 0:
+            eval_loss = evaluate(model, test_loader, device)
+            print(
+                f"  Step {global_step}/{max_steps} "
+                f"Eval Loss={eval_loss:.4f}"
+            )
+
+        # 保存
+        if global_step % save_steps == 0:
+            save_path = output_dir / f"checkpoint-{global_step}"
+            save_path.mkdir(parents=True, exist_ok=True)
+            model.save_pretrained(save_path)
+            processor.save_pretrained(save_path)
+            print(f"  保存检查点: {save_path}")
 
     # 保存最终模型
     final_path = output_dir / "final"
@@ -377,18 +408,18 @@ def apply_smoke_test(config: dict) -> dict:
     """
     将训练配置临时缩小，用于快速验证代码链路是否通畅。
 
-    覆盖以下参数：batch_size=2, num_epochs=1, 关闭梯度累积，
-    缩减 warmup/logging/save 步数，增大 lr 便于快速收敛验证。
+    覆盖以下参数：micro-batch=1、关闭梯度累积、max_steps=3，
+    仅用于验证代码链路，不产生可用模型。
     """
     training = config["training"]
-    training["batch_size"] = 2
+    training["batch_size"] = 1
     training["gradient_accumulation_steps"] = 1
-    training["num_epochs"] = 1
+    training["max_steps"] = 3
     training["warmup_steps"] = 0
     training["logging_steps"] = 1
-    training["eval_steps"] = 1000  # 不触发
+    training["eval_steps"] = 1000  # 冒烟测试不触发验证，仅检查损失是否正常
     training["save_steps"] = 10000  # 不触发保存
-    training["max_seq_length"] = 256
+    training["max_seq_length"] = 1024
     training["output_dir"] = "outputs/smoke_test"
     config.setdefault("_smoke_test", True)
     return config
