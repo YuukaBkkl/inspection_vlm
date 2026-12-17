@@ -22,6 +22,7 @@ from robot_inspection_vlm.frame.sampler import IntervalSampler
 from robot_inspection_vlm.frame.selector import BaseSelector
 from robot_inspection_vlm.frame.worker import CaptureWorker
 from robot_inspection_vlm.inference.base import InferenceEngine
+from robot_inspection_vlm.inference.detector import BaseDetector
 from robot_inspection_vlm.inference.worker import InferenceWorker
 from robot_inspection_vlm.pipeline.queues import DropOldestQueue
 from robot_inspection_vlm.utils.logger import get_logger
@@ -43,21 +44,30 @@ class PipelineRunner:
                  frames_queue: DropOldestQueue,
                  pace_realtime: bool = True,
                  stats: PipelineStats | None = None,
-                 selector: BaseSelector | None = None) -> None:
+                 selector: BaseSelector | None = None,
+                 detector: BaseDetector | None = None,
+                 prompts: dict[str, str] | None = None,
+                 infer_full_on_detection: bool = False) -> None:
         self._stop_event = threading.Event()
         self._capture_done = threading.Event()
+        self._model_ready = threading.Event()
+        self._error_lock = threading.Lock()
+        self._errors: list[Exception] = []
 
         self._capture_worker = CaptureWorker(
             source=source, sampler=sampler, selector=selector,
             frames_queue=frames_queue,
             stop_event=self._stop_event, capture_done=self._capture_done,
             pace_realtime=pace_realtime, stats=stats,
+            model_ready=self._model_ready,
         )
         self._inference_worker = InferenceWorker(
             engine=engine, frames_queue=frames_queue, prompt=prompt,
             result_handler=result_handler,
             stop_event=self._stop_event, capture_done=self._capture_done,
-            stats=stats,
+            stats=stats, model_ready=self._model_ready,
+            detector=detector, prompts=prompts,
+            infer_full_on_detection=infer_full_on_detection,
         )
 
         self._capture_thread: threading.Thread | None = None
@@ -71,17 +81,31 @@ class PipelineRunner:
 
         self._stop_event.clear()
         self._capture_done.clear()
+        self._model_ready.clear()
+        with self._error_lock:
+            self._errors.clear()
         self._running = True
 
-        # 先启推理线程（内部 load 模型），再启采集线程
+        # 先启推理线程（内部 load 模型并置位 model_ready），再启采集线程
         self._worker_thread = threading.Thread(
-            target=self._inference_worker.run, name="inference-worker"
+            target=self._run_worker, args=(self._inference_worker.run,),
+            name="inference-worker",
         )
         self._worker_thread.start()
         self._capture_thread = threading.Thread(
-            target=self._capture_worker.run, name="capture"
+            target=self._run_worker, args=(self._capture_worker.run,),
+            name="capture",
         )
         self._capture_thread.start()
+
+    def _run_worker(self, target: Callable[[], None]) -> None:
+        """包装线程入口：捕获异常、触发全局停止并记录错误，供主线程传播。"""
+        try:
+            target()
+        except Exception as exc:
+            with self._error_lock:
+                self._errors.append(exc)
+            self._stop_event.set()
 
     def stop(self, join_timeout: float = 5.0) -> None:
         """通知各线程停止并 join，保证有序退出。"""
@@ -99,12 +123,18 @@ class PipelineRunner:
         """检查是否仍在运行：running 标志为真 且 至少一个线程存活。
 
         双线程自然退出（EOF 或 stop）后 running 返回 False，
-        主循环得以正常结束，避免死循环。
+        主循环得以正常结束，避免死循环。若任一线程异常退出，
+        待双线程都结束后将首个异常向上传播到主线程。
         """
         if not self._running:
             return False
-        threads_alive = (
+        threads_alive = bool(
             (self._capture_thread and self._capture_thread.is_alive())
             or (self._worker_thread and self._worker_thread.is_alive())
         )
+        if not threads_alive:
+            self._running = False
+            with self._error_lock:
+                if self._errors:
+                    raise self._errors[0]
         return threads_alive

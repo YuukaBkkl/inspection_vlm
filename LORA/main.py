@@ -13,7 +13,7 @@ from pathlib import Path
 # 确保能导入 scripts 目录
 sys.path.insert(0, str(Path(__file__).parent / "scripts"))
 
-from train_lora import load_config, train, apply_smoke_test
+from train_lora import apply_smoke_test, load_config, resolve_path, train
 
 
 def main():
@@ -33,7 +33,7 @@ def main():
     )
     args = parser.parse_args()
 
-    config_path = Path(args.config)
+    config_path = resolve_path(args.config)
     if not config_path.exists():
         print(f"[错误] 配置文件不存在: {config_path}")
         sys.exit(1)

@@ -12,6 +12,7 @@ dependencies = [
     "transformers",
     "torch",
     "accelerate",
+    "ultralytics",
 ]
 
 [build-system]

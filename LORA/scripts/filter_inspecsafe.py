@@ -2,13 +2,24 @@
 数据集筛选脚本：从 InspecSafe-V1 中提取电力巡检场景的图片和标注，
 构建 SmolVLM LoRA 微调所需的 JSONL 数据集。
 
+筛选与清洗逻辑：
+1. 仅保留 `power*` 电力巡检点目录（涵盖 Normal_data 与 Anomaly_data）。
+2. 对 `Normal_data` 在整个 split 内按 `原始文本` 全局去重，每条唯一描述最多保留
+   `--max-normal-per-text` 帧（默认 2 帧，均匀抽取），缓解跨巡检点相似描述冗余
+   及正负样本失衡（原始约 7:1）；`Anomaly_data` 全量保留。
+3. 统一 `response` 输出格式为 `Scene: <描述> | Risk: <Normal/Level01/Level02/Level03>`：
+   - 去除 Anomaly 文本末尾重复的 `"Therefore, the safety level is ..."`；
+   - 为 Normal 样本显式补齐 `| Risk: Normal`，消除“仅异常写等级”的格式偏置。
+
 用法:
     python scripts/filter_inspecsafe.py
-    python scripts/filter_inspecsafe.py --source-root <path> --target-root <path>
+    python scripts/filter_inspecsafe.py --max-normal-per-text 2
 """
 
 import argparse
+import collections
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -22,10 +33,28 @@ DEFAULT_TARGET_ROOT = r"D:\Git\xidian\inspection_vlm\LORA\data\inspecsafe_v1"
 DATA_TYPES = ["Normal_data", "Anomaly_data"]
 SPLITS = ["train", "test"]
 
-# 固定的指令 Prompt，用于 VLM 微调
+# 默认每个 (巡检点, 唯一描述) 最多保留的 Normal 帧数
+DEFAULT_MAX_NORMAL_PER_TEXT = 2
+
+# 固定的指令 Prompt，用于 VLM 微调（与半结构化 response 对齐）
 INSTRUCTION_PROMPT = (
-    "Describe this image and analyze the risk level."
+    "Describe the substation scene and state the risk level "
+    "(Normal, Level01, Level02, or Level03)."
 )
+
+# 用于剥离 Anomaly 原文末尾自带的风险等级句，避免与统一格式重复
+_LEVEL_SUFFIX_RE = re.compile(
+    r"\s*Therefore,\s*the safety level is\s+[^.]+\.?\s*$",
+    re.IGNORECASE,
+)
+
+
+def format_response(raw_text: str, risk_level: str) -> str:
+    """将原始描述统一为 `Scene: <描述> | Risk: <等级>` 半结构化格式。"""
+    cleaned = _LEVEL_SUFFIX_RE.sub("", raw_text.strip()).strip()
+    if cleaned and not cleaned.endswith((".", "!", "?")):
+        cleaned += "."
+    return f"Scene: {cleaned} | Risk: {risk_level}"
 
 
 def parse_risk_level(folder_name: str, data_type: str) -> str:
@@ -80,62 +109,46 @@ def collect_power_folders(annotations_dir: Path, split: str) -> dict:
     return result
 
 
-def process_folder(
-    folder: Path,
-    split: str,
-    data_type: str,
-    image_counter: list,
-    target_root: Path,
-) -> list:
-    """
-    处理单个巡检点文件夹：复制图片、读取标注、生成 JSONL 记录。
-
-    image_counter 是单元素列表，用作可变计数器。
-    """
-    records = []
-
-    # 按文件名排序，保证 -001, -002 ... 的顺序
-    jpg_files = sorted(folder.glob("*.jpg"))
-
-    for jpg_path in jpg_files:
-        # 对应 .txt 标注文件
+def collect_raw_items(folder: Path, data_type: str) -> list:
+    """读取单个巡检点文件夹下的 (jpg_path, txt_content, folder_name, data_type)。"""
+    items = []
+    for jpg_path in sorted(folder.glob("*.jpg")):
         txt_path = jpg_path.with_suffix(".txt")
-
         if not txt_path.exists():
             print(f"  [警告] 缺少标注文件: {txt_path.name}，跳过")
             continue
-
-        # 递增编号
-        image_counter[0] += 1
-        new_filename = f"img_{image_counter[0]:06d}.jpg"
-
-        # 复制图片
-        dest_path = target_root / "images" / split / new_filename
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(jpg_path, dest_path)
-
-        # 读取 .txt 标注内容
         txt_content = txt_path.read_text(encoding="utf-8").strip()
+        if not txt_content:
+            continue
+        items.append((jpg_path, txt_content, folder.name, data_type))
+    return items
 
-        # 构建 JSONL 记录
-        record = {
-            "id": f"power_{split}_{image_counter[0]:06d}",
-            "image": f"images/{split}/{new_filename}",
-            "instruction": INSTRUCTION_PROMPT,
-            "response": txt_content,
-            "risk_level": parse_risk_level(folder.name, data_type),
-            "source_point": folder.name,
-            "data_type": data_type,
-        }
-        records.append(record)
 
-    return records
+def deduplicate_by_text(items: list, max_per_text: int) -> list:
+    """按原始文本全局去重，每条唯一文本均匀保留至多 max_per_text 个样本。"""
+    if max_per_text <= 0:
+        return items
+    grouped = collections.defaultdict(list)
+    for item in items:
+        grouped[item[1]].append(item)
+
+    selected = []
+    for group in grouped.values():
+        if len(group) <= max_per_text:
+            selected.extend(group)
+        else:
+            step = len(group) / max_per_text
+            for k in range(max_per_text):
+                selected.append(group[int(k * step)])
+    selected.sort(key=lambda x: (x[2], x[0].name))
+    return selected
 
 
 def process_split(
     source_root: Path,
     target_root: Path,
     split: str,
+    max_normal_per_text: int = DEFAULT_MAX_NORMAL_PER_TEXT,
 ) -> list:
     """处理单个 split（train 或 test）"""
     annotations_dir = source_root / split / "Annotations"
@@ -150,7 +163,7 @@ def process_split(
     power_folders = collect_power_folders(annotations_dir, split)
 
     all_records = []
-    image_counter = [0]  # 可变计数器
+    image_counter = [0]
 
     for data_type in DATA_TYPES:
         folders = power_folders.get(data_type, [])
@@ -158,19 +171,33 @@ def process_split(
             continue
 
         print(f"\n  [{data_type}] 找到 {len(folders)} 个 power 文件夹")
+        raw_items = []
+        for folder in folders:
+            raw_items.extend(collect_raw_items(folder, data_type))
 
-        for i, folder in enumerate(folders, 1):
-            records = process_folder(
-                folder, split, data_type,
-                image_counter, target_root,
-            )
-            if records:
-                all_records.extend(records)
-            else:
-                print(f"    [警告] {folder.name} 无有效数据")
+        if data_type == "Normal_data":
+            selected_items = deduplicate_by_text(raw_items, max_normal_per_text)
+            print(f"    Normal 全局文本去重: {len(raw_items)} -> {len(selected_items)} 条")
+        else:
+            selected_items = raw_items
 
-            if i % 50 == 0:
-                print(f"    ... 已处理 {i}/{len(folders)} 个文件夹")
+        for jpg_path, txt_content, folder_name, dtype in selected_items:
+            image_counter[0] += 1
+            new_filename = f"img_{image_counter[0]:06d}.jpg"
+
+            dest_path = target_root / "images" / split / new_filename
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(jpg_path, dest_path)
+
+            risk_level = parse_risk_level(folder_name, dtype)
+            all_records.append({
+                "id": f"power_{split}_{image_counter[0]:06d}",
+                "image": f"images/{split}/{new_filename}",
+                "instruction": INSTRUCTION_PROMPT,
+                "response": format_response(txt_content, risk_level),
+                "risk_level": risk_level,
+                "data_type": dtype,
+            })
 
     print(f"\n  {split} 完成: 共 {len(all_records)} 条样本")
     return all_records
@@ -228,6 +255,12 @@ def main():
         help="输出数据集根目录",
     )
     parser.add_argument(
+        "--max-normal-per-text",
+        type=int,
+        default=DEFAULT_MAX_NORMAL_PER_TEXT,
+        help=f"每个巡检点相同文本最多保留的 Normal 帧数，0 表示不去重（默认 {DEFAULT_MAX_NORMAL_PER_TEXT}）",
+    )
+    parser.add_argument(
         "--no-clean",
         action="store_true",
         help="不清空旧数据，直接覆盖写入（不推荐）",
@@ -257,7 +290,10 @@ def main():
     split_records = {}
 
     for split in SPLITS:
-        records = process_split(source_root, target_root, split)
+        records = process_split(
+            source_root, target_root, split,
+            max_normal_per_text=args.max_normal_per_text,
+        )
         if records:
             split_records[split] = records
             all_records.extend(records)

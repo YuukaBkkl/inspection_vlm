@@ -1,5 +1,4 @@
-# 巡检任务定义（首版单任务；任务级调度暂不实现，此文件仅承载定义格式）
-# 语言策略：prompt 与输出均为英文，中文报告由后处理阶段映射生成
+# 巡检任务定义（语言策略：prompt 与输出均为英文，中文报告由后处理阶段映射生成）
 tasks:
   safety_inspection:
     prompt_en: >-
@@ -12,3 +11,15 @@ tasks:
       risk_level: int          # 0-3
       findings: list[str]
       model_status: str        # success / parse_error / timeout
+
+  insulator_defect:
+    prompt_en: >-
+      Inspect the insulator in this image. Identify any physical defects
+      such as breakage, flashover, or contamination, and briefly state
+      potential technical consequences and recommended actions.
+    output_schema:
+      task: str
+      description: str
+      defect_type: str
+      recommendations: str
+      model_status: str

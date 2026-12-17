@@ -4,12 +4,15 @@
 # 模型配置
 # ============================================================
 model:
-  # 模型路径（单引号避免 Windows 反斜杠转义问题）
-  model_path: 'D:\Git\xidian\SmolVLM-256M-Instruct'
+  # 相对 LORA/ 目录指向仓库内置权重
+  model_path: "../models/SmolVLM-256M-Instruct"
   # 模型加载参数
   dtype: "bfloat16"
   # sdpa = Flash Attention，显存从 O(seq²) 降为 O(seq×block)，具体后端由 PyTorch 自动选择
   attn_implementation: "sdpa"
+
+# 整图场景沿用模型默认 processor（不传或留空即可）
+processor: {}
 
 # ============================================================
 # LoRA 配置
@@ -59,10 +62,10 @@ training:
   batch_size: 2
   # 梯度累积次数（有效 batch = 2 * 2 = 4）
   gradient_accumulation_steps: 2
-  # 最大训练步数（去掉 epoch 概念，按 step 训练）
-  max_steps: 1000
-  # 最大序列长度  所有数据都不会被截断
-  max_seq_length: 1024
+  # 最大训练步数（305 条样本，有效 batch=4 约 76 步/epoch，300 步 ≈ 4 epochs）
+  max_steps: 300
+  # 最大序列长度（整图 17 tiles 约 1100+ tokens，设为 2048 防止截断 response）
+  max_seq_length: 2048
   # 预热步数
   warmup_steps: 20
   # 权重衰减
@@ -72,13 +75,13 @@ training:
   # 日志步数
   logging_steps: 10
   # 评估步数
-  eval_steps: 100
+  eval_steps: 50
   # 保存步数
   save_steps: 100
   # 输出目录
-  output_dir: "outputs/lora_train"
-  # DataLoader 工作进程数（服务器可调高，本地留 2 即可）
-  num_workers: 2
+  output_dir: "outputs/lora_safety"
+  # DataLoader 工作进程数（Windows 建议 0~2）
+  num_workers: 0
 
 # ============================================================
 # 硬件配置

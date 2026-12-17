@@ -23,11 +23,12 @@
 问题二：设备资源调度
 资源受限条件下，如何实现视频流的高效感知与模型推理？
 
-**确定流水线**：视频帧 → 直方图筛帧 → YOLO-seg 检测绝缘子串 → 有检测结果则分割 ROI 并重配 processor → VLM 推理（按任务路由 LoRA1/LoRA2）。
+**确定流水线**：视频帧 → 直方图筛帧 → YOLO-seg 检测绝缘子串 → 有检测结果则分割 ROI 并按 ROI 尺寸选 4 档 processor（512 / 1024 / 1536 / 2048）→ VLM 推理（按任务路由 LoRA1/LoRA2）；无检测结果则整图走默认 2048。
 
 已确认（RTX 4070 Laptop / SmolVLM-256M / bf16）：
-- CV 裁 ROI + 按 ROI 重配 processor（`size` 768/512、`max_image_size` 512）：预处理 0.269s → 0.023s；短输出（12 token）总耗时 -42% ~ -60.5%，50 token 输出仅 -16% ~ -24%，收益随输出变长而收敛。
+- CV 裁 ROI + 按 ROI 重配 processor（`max_image_size` 恒 512）：512 档预处理 0.269s → 0.023s；短输出（12 token）总耗时 -42% ~ -60.5%，50 token 输出仅 -16% ~ -24%，收益随输出变长而收敛。
 - 只裁 ROI 不重配 processor 反而更慢（ROI 被放大到 2048，tile 13 → 17，+10%），裁剪必须与 processor 配置联动。
+- 单档 512 会把细长 ROI 的宽高比压成 1:1（AR 3.6 → 1.0），是引入 4 档的直接动因，算法见「ROI 自适应 processor 选档（4 档）」。
 - YOLO26n-seg（COCO 预训练）可将绝缘子串误检为 "vase" 并准确分割轮廓，需用绝缘子 YOLO 标注微调类别。
 - 待对照：大图分块 ROI 推理 vs 机器狗走近拍整图推理。简单巡检报告只需 ROI 级语义（是否正常、有无隐患），不必近拍看清刻度，符合边缘设备轻量化原则。
 
@@ -80,7 +81,7 @@ VideoCapture      SmolVLM + YOLO-seg
 | -------------- | ---------------------------------------------------------------------------------------------------- |
 | `capture/`     | 视频源适配层：本地视频 / 摄像头 / RTSP，统一基类对外提供相同接口                                                                |
 | `frame/`       | 帧处理：`sampler` 固定间隔采样；`selector` EVLM 直方图相关性筛选（已接入采集线程，可配置开关）；`CaptureWorker` 采集线程主体；`FrameItem` 帧元数据 |
-| `inference/`   | 推理层：`SmolVLMEngine` 模型加载与推理；`InferenceWorker` 从队列取帧调用引擎；YOLO-seg 检测与 ROI 分割（待接入）                     |
+| `inference/`   | 推理层：`SmolVLMEngine` 模型加载、4 档自适应 processor 选档与推理；`InferenceWorker` 从队列取帧调用引擎；YOLO-seg 检测与 ROI 分割          |
 | `pipeline/`    | 流水线管理：`queues` 有界队列定义；`runner` 双线程生命周期管理                                                             |
 | `postprocess/` | 后处理：`ReportWriter` 负责每次运行独立落盘（JSONL、证据帧、中文 Markdown 报告）；`parser` 预留结构化解析                             |
 | `utils/`       | 工具：线程安全日志等                                                                                           |
@@ -98,6 +99,55 @@ VideoCapture      SmolVLM + YOLO-seg
 仅 selector 时逐帧做内容去重，入队速率由场景变化决定；两者同时开启时先按时间闸门过滤再内容去重。
 性能汇总按重要性输出 `capture_fps`、`keyframe_fps`、`selector_fps`、`selector_kept`、
 推理与延迟指标、丢帧与 GPU 指标；`keyframe_fps` 为关键帧入队速率，`selector_fps` 为纯处理耗时换算的算法吞吐。
+
+### ROI 自适应 processor 选档（4 档）
+
+![4 档自适应 ROI processor](docs/adaptive_roi_processor.png)
+
+**动机**：Idefics3 processor 的 `size.longest_edge` 是"强制缩放目标"而不是上限——默认 2048 会把任意输入（含裁剪后的小 ROI）缩放到长边 2048 再按 512 切块，导致小 ROI 被放大、tile 数不降反升（13 → 17）。因此裁剪必须与 processor 配置联动。
+
+**选档规则**（`inference/smolvlm_engine.py` → `select_adaptive_edge`）：
+
+```text
+L = clamp( 512 * ceil(max(W_roi, H_roi) / 512), 512, 2048 )
+```
+
+- `L` 即该 ROI 使用的 `size.longest_edge`；`max_image_size` 恒为 512（须等于视觉编码器输入边长，不可调）；
+- 有效档位只有 **512 / 1024 / 1536 / 2048** 四档：切块网格是 512 的整数倍，中间取值等价于上一档（如 768 ≡ 1024）；
+- **防反超保护**：调用方传入 `reference_size`（原帧 W×H），若 `tiles(ROI, L) > tiles(原帧, 2048)`，则逐档 `L -= 512`（最低 512），保证 ROI 的视觉 token 不超过整图默认档。
+
+**视觉 token 计算**：
+
+```text
+tiles  = ceil(H'/512) * ceil(W'/512)    # H'/W' 为"宽高取整到 512 倍数"后的边长
+tiles += 1                              # 网格 > 1×1 时额外附加 1 张全局缩略图
+tokens = tiles * 64                     # 64 = (512 / 16 / 4)^2
+```
+
+| 档位 L | tile 数（随宽高比浮动） | 视觉 token |
+| --- | --- | --- |
+| 512 | 1 | 64 |
+| 1024 | 3 ~ 5 | 192 ~ 320 |
+| 1536 | 4 ~ 10 | 256 ~ 640 |
+| 2048 | 5 ~ 17 | 320 ~ 1088 |
+
+实测（2560×1440 原帧；整图默认 2048 档为 13 tiles / 832 token）：
+
+| ROI | 选中档位 | tile / token | 相对整图默认档（832 token） |
+| --- | --- | --- | --- |
+| 800×600 | 1024 | 5 / 320 | −62% |
+| 1200×900 | 1536 | 10 / 640 | −23% |
+| 1400×1400 | 1536 | 10 / 640 | −23% |
+| 1600×1200 | 2048 | 13 / 832 | 0%（取满档） |
+
+**实现要点**：
+
+- 4 份 processor 在 `load()` 时一次性 deepcopy 预构建（`_build_roi_processors`），推理期只做 `dict[L]` 查表，无重复拷贝开销；
+- `InferenceWorker` 在 `mode="roi"` 时传入 `reference_size=(原帧 W, 原帧 H)`，`mode="full"` 时传 `None`（不启用降档保护）；
+- 无检测时整图仍走默认 2048，保证 LoRA1 场景描述的分辨率不降；
+- 参数位于 `configs/default.yaml` 的 `inference.roi_processor` 段（`enabled` / `min_longest_edge` / `max_longest_edge` / `step` / `tile_size` / `max_image_size_longest_edge`）。
+
+**与 LoRA2 训练对齐**：`LORA/configs/training_insulator.yaml` 的 `processor.adaptive` 使用同一选档公式（按离线 ROI 图尺寸选档），但**不含防反超降档**——数据集图片是离线裁好的 ROI，没有原帧参照；`max_seq_length` 相应提高到 1536（17 tiles ≈ 1088 token + prompt）。
 
 ### 结果落盘与巡检报告
 
@@ -129,6 +179,7 @@ robot_inspection_vlm/          # 仓库根
 ├── configs/                   # default.yaml 全局配置 / tasks.yaml 巡检任务定义
 ├── models/                    # 模型权重存放（不入库）
 ├── data/                      # 测试视频与图像
+├── docs/                      # README 引用的示意图
 ├── outputs/                   # 运行产物（runs/<run_id>/：JSONL、报告、证据帧）
 ├── scripts/                   # 辅助脚本
 ├── robot_inspection_vlm/      # Python 包（同名的源码包）

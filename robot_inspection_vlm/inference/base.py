@@ -35,6 +35,18 @@ class InferenceEngine(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def infer(self, images: list[np.ndarray], prompt: str) -> InferenceResult:
-        """输入若干 BGR 图像与英文 prompt，返回带耗时的推理结果。"""
+    def infer(
+        self,
+        images: list[np.ndarray],
+        prompt: str,
+        mode: str = "full",
+        task: str | None = None,
+        reference_size: tuple[int, int] | None = None,
+    ) -> InferenceResult:
+        """输入若干 BGR 图像与英文 prompt，返回带耗时的推理结果。
+
+        mode: "full"（整图默认 processor）或 "roi"（裁剪 ROI 自适应 processor）；
+        task: 任务标识（预留给后续 LoRA 路由）；
+        reference_size: 原图 (width, height)，用于 ROI 模式防止分块数反超整图（降档保护）。
+        """
         raise NotImplementedError

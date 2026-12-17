@@ -23,6 +23,25 @@ inference:
   model_path: "models/SmolVLM-256M-Instruct"
   device: "cuda"             # cuda / cpu，cuda 不可用时引擎自动回退 cpu
   max_new_tokens: 50         # 实际运行 token 上限（引擎 init 默认 50 仅作兜底）
+  roi_processor:             # 4 档自适应重配 [512, 1024, 1536, 2048]，按 ROI 尺寸与整图 tile 上限动态选档
+    enabled: true
+    min_longest_edge: 512
+    max_longest_edge: 2048
+    step: 512
+    tile_size: 512
+    max_image_size_longest_edge: 512
+
+detector:
+  enabled: true
+  model_path: "models/yolo26n-seg/yolo26n-seg.pt"
+  device: "cuda"             # cuda / cpu，cuda 不可用时自动回退 cpu
+  conf_threshold: 0.25       # 置信度阈值
+  target_classes: ["vase"]   # COCO 预训练临时用 vase 匹配绝缘子；微调后改为 ["insulator"]
+  max_rois_per_frame: 1      # 单帧最多送入 VLM 的 ROI 数（按置信度降序 Top-K）
+  crop_roi: true             # true: 裁剪 ROI 并联动重配 processor；false: 不裁剪直接整图推理
+  roi_padding: 0.1           # ROI 裁剪外扩比例（相对检测框宽高）
+  apply_mask: false          # true: 用 seg 掩码将 ROI 背景置黑；false: 保留矩形 bbox 裁剪
+  infer_full_on_detection: false  # 检测到绝缘子时，false=仅推理绝缘子 ROI；true=原图与 ROI 都推理
 
 output:
   runs_dir: "outputs/runs"   # 每次运行独立目录：results.jsonl / report.md / evidence/

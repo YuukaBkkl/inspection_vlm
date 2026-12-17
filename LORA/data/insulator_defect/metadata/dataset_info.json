@@ -1,16 +1,13 @@
 {
   "name": "insulator_defect",
   "source": "power_grid_inspection_powerllava_multiturn",
-  "description": "输电线路绝缘子缺陷诊断数据集（D2系列）",
-  "total_records": 1600,
-  "train_records": 1280,
-  "valid_records": 320,
-  "class_names": [
-    "Insulator",
-    "ls_broken",
-    "ls_flashed",
-    "ls_good"
-  ],
+  "description": "输电线路绝缘子缺陷诊断数据集（D2系列，Turn1 完整描述 + ROI 裁剪）",
+  "total_records": 1636,
+  "train_records": 1312,
+  "valid_records": 324,
+  "crop_roi": true,
+  "roi_padding": 0.1,
+  "augmented": true,
   "class_stats": {
     "Insulator": 1600,
     "ls_broken": 812,
@@ -23,13 +20,13 @@
     "ls_broken+ls_flashed": 52
   },
   "train": {
-    "count": 1280,
+    "count": 1312,
     "defect": 1264,
-    "normal": 16
+    "normal": 48
   },
   "valid": {
-    "count": 320,
+    "count": 324,
     "defect": 320,
-    "normal": 0
+    "normal": 4
   }
 }

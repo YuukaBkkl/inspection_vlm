@@ -23,6 +23,10 @@ class PipelineStats:
         self.selector_count = 0           # 经过内容筛选器的帧数
         self.selector_time_sum = 0.0      # 内容筛选耗时累加（秒）
         self.selector_kept_count = 0      # 内容筛选判定保留的帧数
+        self.detector_count = 0           # 经过目标检测的帧数
+        self.detector_time_sum = 0.0      # 目标检测耗时累加（秒）
+        self.insulator_frames = 0         # 检出目标的关键帧数
+        self.roi_count = 0                # 检出并送检的 ROI 总数
         self.inference_count = 0          # 成功推理帧数
         self.inference_latency_sum = 0.0  # 推理耗时累加（秒）
         self.queue_wait_sum = 0.0         # 队列等待累加（秒）
@@ -58,6 +62,15 @@ class PipelineStats:
         with self._lock:
             self.capture_end_sec = sec
 
+    def record_detector(self, latency: float, num_rois: int) -> None:
+        """目标检测每处理一帧调用一次，latency 为本次耗时（秒）。"""
+        with self._lock:
+            self.detector_count += 1
+            self.detector_time_sum += latency
+            if num_rois > 0:
+                self.insulator_frames += 1
+                self.roi_count += num_rois
+
     def record_inference(self, latency: float, queue_wait: float, e2e: float) -> None:
         """推理线程每成功推理一帧调用一次。
 
@@ -87,8 +100,13 @@ class PipelineStats:
             selector_count = self.selector_count
             selector_time = self.selector_time_sum
             selector_kept = self.selector_kept_count
+            detector_count = self.detector_count
+            detector_time = self.detector_time_sum
+            insulator_frames = self.insulator_frames
+            roi_count = self.roi_count
 
             avg_infer = self.inference_latency_sum / n if n else 0
+            avg_det_ms = (detector_time / detector_count * 1000) if detector_count else 0
             avg_queue = self.queue_wait_sum / n if n else 0
             avg_e2e = self.e2e_latency_sum / n if n else 0
 
@@ -116,6 +134,10 @@ class PipelineStats:
             "keyframe_fps": round(samp / capture_dur, 2) if capture_dur else 0,
             "selector_kept": selector_kept,
             "selector_fps": round(selector_count / selector_time, 1) if selector_time else 0,
+            # —— 目标检测（YOLO-seg） ——
+            "detector_latency_avg_ms": round(avg_det_ms, 2),
+            "insulator_frames": insulator_frames,
+            "roi_count": roi_count,
             # —— 推理与延迟 ——
             "inference_count": n,
             "inference_latency_avg_sec": round(avg_infer, 3),

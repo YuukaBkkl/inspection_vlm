@@ -8,8 +8,15 @@ dist/
 build/
 
 # 模型权重与数据（不入库）
-models/*.safetensors
-models/*/bin
+models/**/*.pt
+models/**/*.pth
+models/**/*.onnx
+models/**/*.safetensors
+models/**/*.bin
+models/**/*.gguf
+# 模型目录整体忽略（含内部嵌套仓库），仅保留说明文件
+models/*/
+!models/README.md
 data/videos/*
 !data/videos/.gitkeep
 data/images/*
@@ -37,3 +44,6 @@ LORA/.screenshots/
 .vscode/
 .idea/
 .DS_Store
+
+# Agent 规则副本（源在 .trae/rules）
+.agent/

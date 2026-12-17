@@ -40,6 +40,7 @@ from robot_inspection_vlm.frame.selector import (                       # noqa: 
     DEFAULT_THRESHOLD,
     HistogramSelector,
 )
+from robot_inspection_vlm.inference.detector import YOLOSegDetector  # noqa: E402
 from robot_inspection_vlm.inference.smolvlm_engine import SmolVLMEngine  # noqa: E402
 from robot_inspection_vlm.pipeline.queues import DropOldestQueue       # noqa: E402
 from robot_inspection_vlm.pipeline.runner import PipelineRunner       # noqa: E402
@@ -56,6 +57,17 @@ def load_config() -> dict:
     cfg_path = REPO_ROOT / "configs" / "default.yaml"
     with open(cfg_path, encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def load_prompts() -> dict[str, str]:
+    tasks_path = REPO_ROOT / "configs" / "tasks.yaml"
+    with open(tasks_path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    return {
+        name: str(spec["prompt_en"])
+        for name, spec in (data.get("tasks") or {}).items()
+        if "prompt_en" in spec
+    }
 
 
 def make_result_handler(writer: ReportWriter, counter: dict):
@@ -78,6 +90,9 @@ def print_summary(summary: dict) -> None:
     logger.info("Keyframe FPS          : %.2f", summary["keyframe_fps"])
     logger.info("Keyframes             : %d", summary["selector_kept"])
     logger.info("Selector FPS          : %.1f", summary["selector_fps"])
+    logger.info("YOLO-seg Avg (ms)     : %.2f", summary["detector_latency_avg_ms"])
+    logger.info("Insulator Frames      : %d", summary["insulator_frames"])
+    logger.info("ROI Count             : %d", summary["roi_count"])
     logger.info("Inference Count       : %d", summary["inference_count"])
     logger.info("Inference Latency     : %.3fs", summary["inference_latency_avg_sec"])
     logger.info("E2E Latency           : %.3fs", summary["e2e_latency_avg_sec"])
@@ -89,15 +104,40 @@ def print_summary(summary: dict) -> None:
 
 def main() -> None:
     cfg = load_config()
+    prompts = load_prompts()
     video_path = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO_ROOT / cfg["video_source"]
     video_path = video_path if video_path.is_absolute() else (REPO_ROOT / video_path)
 
     inf_cfg = cfg["inference"]
+    roi_proc_cfg = inf_cfg.get("roi_processor", {})
     engine = SmolVLMEngine(
         model_path=str(REPO_ROOT / inf_cfg["model_path"]),
         device=inf_cfg["device"],
         max_new_tokens=int(inf_cfg["max_new_tokens"]),
+        adaptive_roi=bool(roi_proc_cfg.get("enabled", True)),
+        roi_min_edge=int(roi_proc_cfg.get("min_longest_edge", 512)),
+        roi_max_edge=int(roi_proc_cfg.get("max_longest_edge", 2048)),
+        roi_step=int(roi_proc_cfg.get("step", 512)),
+        roi_tile_size=int(roi_proc_cfg.get("tile_size", 512)),
+        roi_max_image_size_longest_edge=roi_proc_cfg.get("max_image_size_longest_edge", 512),
     )
+
+    det_cfg = cfg.get("detector", {})
+    detector_enabled = bool(det_cfg.get("enabled", False))
+    detector = (
+        YOLOSegDetector(
+            model_path=str(REPO_ROOT / det_cfg["model_path"]),
+            device=det_cfg.get("device", inf_cfg["device"]),
+            conf_threshold=float(det_cfg.get("conf_threshold", 0.25)),
+            target_classes=det_cfg.get("target_classes"),
+            max_rois=int(det_cfg.get("max_rois_per_frame", 1)),
+            crop_roi=bool(det_cfg.get("crop_roi", True)),
+            roi_padding=float(det_cfg.get("roi_padding", 0.1)),
+            apply_mask=bool(det_cfg.get("apply_mask", False)),
+        )
+        if detector_enabled else None
+    )
+    infer_full_on_detection = bool(det_cfg.get("infer_full_on_detection", False))
 
     # 时间采样保留为可选能力，默认关闭；selector 默认启用
     sampler_cfg = cfg.get("sampler", {})
@@ -137,11 +177,15 @@ def main() -> None:
 
     runner = PipelineRunner(
         source=source, sampler=sampler, engine=engine,
-        prompt=DEFAULT_PROMPT, result_handler=handler,
+        prompt=prompts.get("safety_inspection", DEFAULT_PROMPT),
+        result_handler=handler,
         frames_queue=frames_queue,
         pace_realtime=bool(cfg.get("capture", {}).get("pace_realtime", True)),
         stats=stats,
         selector=selector,
+        detector=detector,
+        prompts=prompts,
+        infer_full_on_detection=infer_full_on_detection,
     )
 
     logger.info("===== 开始 =====")

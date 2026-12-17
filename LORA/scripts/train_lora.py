@@ -9,30 +9,45 @@ SmolVLM-256M LoRA 微调训练脚本
 
 import os
 
-# 缓解显存碎片化，必须在 import torch 之前设置
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-
-import json
-import torch
 from datetime import datetime
+from functools import partial
+import copy
+import json
+import math
+import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
+# 缓解显存碎片化，必须在 import torch 之前设置
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+import torch
+import torch.nn as nn
+import yaml
+from peft import LoraConfig, get_peft_model
 from PIL import Image
-from torch.utils.data import Dataset
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset
 from transformers import (
-    AutoProcessor,
     AutoModelForImageTextToText,
+    AutoProcessor,
     get_cosine_schedule_with_warmup,
 )
-from peft import LoraConfig, get_peft_model
-import yaml
+
+LORA_ROOT = Path(__file__).resolve().parents[1]
+
+
+def resolve_path(path_str: str) -> Path:
+    """优先按当前工作目录解析路径，不存在时回退相对 LORA 根目录解析。"""
+    p = Path(path_str)
+    if p.is_absolute() or p.exists():
+        return p
+    candidate = LORA_ROOT / p
+    return candidate if candidate.exists() else p
 
 
 def load_config(config_path: str) -> dict:
     """加载 YAML 配置文件"""
-    with open(config_path, "r", encoding="utf-8") as f:
+    with open(resolve_path(config_path), "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 
@@ -49,20 +64,25 @@ class PowerInspectionDataset(Dataset):
         image_root: str,
         processor,
         max_seq_length: int = 512,
+        adaptive_processors: Optional[Dict[int, object]] = None,
+        adaptive_cfg: Optional[dict] = None,
     ):
         self.processor = processor
-        self.image_root = Path(image_root)
+        self.adaptive_processors = adaptive_processors or {}
+        self.adaptive_cfg = adaptive_cfg or {}
+        self.image_root = resolve_path(image_root)
         self.max_seq_length = max_seq_length
 
         # 加载 JSONL
         self.samples = []
-        with open(annotations_path, "r", encoding="utf-8") as f:
+        resolved_ann = resolve_path(annotations_path)
+        with open(resolved_ann, "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if line:
                     self.samples.append(json.loads(line))
 
-        print(f"  数据集加载: {annotations_path}")
+        print(f"  数据集加载: {resolved_ann}")
         print(f"  样本数: {len(self.samples)}")
 
     def __len__(self) -> int:
@@ -75,6 +95,16 @@ class PowerInspectionDataset(Dataset):
         image_path = self.image_root / sample["image"]
         with Image.open(image_path) as img:
             image = img.convert("RGB")
+
+        active_processor = self.processor
+        if self.adaptive_processors:
+            w, h = image.size
+            min_e = int(self.adaptive_cfg.get("min_longest_edge", 512))
+            max_e = int(self.adaptive_cfg.get("max_longest_edge", 2048))
+            step = int(self.adaptive_cfg.get("step", 512))
+            aligned = int(math.ceil(max(w, h) / step) * step)
+            edge = max(min_e, min(max_e, aligned))
+            active_processor = self.adaptive_processors.get(edge, self.processor)
 
         instruction = sample["instruction"]
         response = sample["response"]
@@ -97,26 +127,26 @@ class PowerInspectionDataset(Dataset):
         ]
 
         # 格式 Prompt（仅 user 消息 + generation prompt）
-        prompt_text = self.processor.apply_chat_template(
+        prompt_text = active_processor.apply_chat_template(
             messages[:1],
             add_generation_prompt=True,
         )
 
         # 格式完整对话
-        full_text = self.processor.apply_chat_template(
+        full_text = active_processor.apply_chat_template(
             messages,
             add_generation_prompt=False,
         )
 
         # 处理 Prompt（含图片）
-        prompt_inputs = self.processor(
+        prompt_inputs = active_processor(
             text=prompt_text,
             images=[image],
             return_tensors="pt",
         )
 
         # 处理完整对话（含图片）
-        full_inputs = self.processor(
+        full_inputs = active_processor(
             text=full_text,
             images=[image],
             return_tensors="pt",
@@ -132,13 +162,37 @@ class PowerInspectionDataset(Dataset):
             labels = labels[:, : self.max_seq_length]
             full_inputs["input_ids"] = full_inputs["input_ids"][:, : self.max_seq_length]
             full_inputs["attention_mask"] = full_inputs["attention_mask"][:, : self.max_seq_length]
+            if (labels != -100).sum().item() == 0:
+                print(
+                    f"  [警告] 样本 {sample.get('id', idx)} 截断后无有效监督 token，"
+                    f"请调大 max_seq_length（当前 {self.max_seq_length}）或重配 processor"
+                )
 
-        return {
+        item = {
             "input_ids": full_inputs["input_ids"][0],
             "attention_mask": full_inputs["attention_mask"][0],
             "labels": labels[0],
             "pixel_values": full_inputs["pixel_values"][0],
         }
+        if "pixel_attention_mask" in full_inputs:
+            item["pixel_attention_mask"] = full_inputs["pixel_attention_mask"][0]
+        return item
+
+
+def _pad_tiles(tensors: List[torch.Tensor], fill_value: int = 0) -> torch.Tensor:
+    """将不同 tile 数量的图像张量按 max_tiles 补齐后堆叠。"""
+    max_tiles = max(t.shape[0] for t in tensors)
+    if all(t.shape[0] == max_tiles for t in tensors):
+        return torch.stack(tensors)
+    trailing_shape = tensors[0].shape[1:]
+    out = torch.full(
+        (len(tensors), max_tiles, *trailing_shape),
+        fill_value,
+        dtype=tensors[0].dtype,
+    )
+    for i, t in enumerate(tensors):
+        out[i, : t.shape[0]] = t
+    return out
 
 
 def collate_fn(batch: List[dict], pad_token_id: int = 0) -> Dict[str, torch.Tensor]:
@@ -146,7 +200,7 @@ def collate_fn(batch: List[dict], pad_token_id: int = 0) -> Dict[str, torch.Tens
     批处理函数：将数据集样本合并为批次张量。
 
     - input_ids / attention_mask / labels 右填充
-    - pixel_values 堆叠
+    - pixel_values / pixel_attention_mask 按最大 tile 数补齐后堆叠，兼容混合分辨率
     """
     input_ids = [item["input_ids"] for item in batch]
     attention_masks = [item["attention_mask"] for item in batch]
@@ -166,12 +220,17 @@ def collate_fn(batch: List[dict], pad_token_id: int = 0) -> Dict[str, torch.Tens
             padded[i, : t.shape[0]] = t
         return padded
 
-    return {
+    result = {
         "input_ids": pad_tensor(input_ids, pad_token_id),
         "attention_mask": pad_tensor(attention_masks, 0),
         "labels": pad_tensor(labels, -100),
-        "pixel_values": torch.stack(pixel_values),
+        "pixel_values": _pad_tiles(pixel_values, 0),
     }
+    if "pixel_attention_mask" in batch[0]:
+        result["pixel_attention_mask"] = _pad_tiles(
+            [item["pixel_attention_mask"] for item in batch], 0
+        )
+    return result
 
 
 def setup_lora_model(config: dict, device: str) -> tuple:
@@ -179,26 +238,55 @@ def setup_lora_model(config: dict, device: str) -> tuple:
     model_config = config["model"]
     lora_config = config["lora"]
 
+    model_path = str(resolve_path(model_config["model_path"]))
     # 加载模型
     model = AutoModelForImageTextToText.from_pretrained(
-        model_config["model_path"],
+        model_path,
         dtype=getattr(torch, model_config["dtype"]),
         _attn_implementation=model_config["attn_implementation"],
     ).to(device)
 
-    # 加载处理器
-    processor = AutoProcessor.from_pretrained(
-        model_config["model_path"],
-    )
+    # 加载处理器，并按需构建静态或 4 档自适应 processor
+    processor = AutoProcessor.from_pretrained(model_path)
+    proc_cfg = config.get("processor") or {}
+    adaptive_processors: Dict[int, object] = {}
+    if proc_cfg.get("adaptive"):
+        min_e = int(proc_cfg.get("min_longest_edge", 512))
+        max_e = int(proc_cfg.get("max_longest_edge", 2048))
+        step = int(proc_cfg.get("step", 512))
+        max_img_e = proc_cfg.get("max_image_size_longest_edge")
+        for edge in range(min_e, max_e + 1, step):
+            p = copy.deepcopy(processor)
+            p.image_processor.size = {"longest_edge": edge}
+            if max_img_e is not None:
+                p.image_processor.max_image_size = {"longest_edge": int(max_img_e)}
+            adaptive_processors[edge] = p
+        print(
+            f"  已启用 4 档自适应 processor: {sorted(adaptive_processors.keys())}, "
+            f"max_image_size={max_img_e}"
+        )
+    else:
+        if proc_cfg.get("size_longest_edge") is not None:
+            processor.image_processor.size = {
+                "longest_edge": int(proc_cfg["size_longest_edge"])
+            }
+        if proc_cfg.get("max_image_size_longest_edge") is not None:
+            processor.image_processor.max_image_size = {
+                "longest_edge": int(proc_cfg["max_image_size_longest_edge"])
+            }
+        if proc_cfg:
+            print(
+                f"  已重配 processor: size={processor.image_processor.size}, "
+                f"max_image_size={processor.image_processor.max_image_size}"
+            )
 
     # 确保有 pad token
     if processor.tokenizer.pad_token_id is None:
         processor.tokenizer.pad_token = processor.tokenizer.eos_token
 
-    # 查找目标模块
-    import torch.nn as nn
-    language_targets = set(lora_config["language_targets"])
-    vision_targets = set(lora_config["vision_targets"])
+    # 查找目标模块（允许 vision_targets 为空以消融冻结视觉编码器）
+    language_targets = set(lora_config.get("language_targets") or [])
+    vision_targets = set(lora_config.get("vision_targets") or [])
 
     target_names = []
     for name, module in model.named_modules():
@@ -225,7 +313,7 @@ def setup_lora_model(config: dict, device: str) -> tuple:
 
     model = get_peft_model(model, lora_cfg)
 
-    return model, processor
+    return model, processor, adaptive_processors
 
 
 def evaluate(model, test_loader, device) -> float:
@@ -257,8 +345,10 @@ def train(config: dict):
 
     # 初始化模型和处理器
     print("\n初始化模型和 LoRA...")
-    model, processor = setup_lora_model(config, device)
+    model, processor, adaptive_processors = setup_lora_model(config, device)
     model.print_trainable_parameters()
+
+    proc_cfg = config.get("processor") or {}
 
     # 构建数据集
     print("\n构建数据集...")
@@ -267,18 +357,21 @@ def train(config: dict):
         image_root=data_config["image_root"],
         processor=processor,
         max_seq_length=training_config["max_seq_length"],
+        adaptive_processors=adaptive_processors,
+        adaptive_cfg=proc_cfg,
     )
 
+    eval_ann = data_config.get("test_annotations") or data_config.get("valid_annotations")
     test_dataset = PowerInspectionDataset(
-        annotations_path=data_config["test_annotations"],
+        annotations_path=eval_ann,
         image_root=data_config["image_root"],
         processor=processor,
         max_seq_length=training_config["max_seq_length"],
+        adaptive_processors=adaptive_processors,
+        adaptive_cfg=proc_cfg,
     )
 
     # 构建 DataLoader
-    from functools import partial
-
     pad_token_id = processor.tokenizer.pad_token_id
 
     num_workers = training_config.get("num_workers", 0)
@@ -323,7 +416,10 @@ def train(config: dict):
 
     # 按日期时间建立独立子目录，避免每次训练覆盖同名文件
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    output_dir = Path(training_config["output_dir"]) / timestamp
+    out_root = Path(training_config["output_dir"])
+    if not out_root.is_absolute():
+        out_root = LORA_ROOT / out_root
+    output_dir = out_root / timestamp
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"\n开始训练: max_steps={max_steps}, 有效 batch={training_config['batch_size'] * grad_accum}")
@@ -333,6 +429,7 @@ def train(config: dict):
     global_step = 0
     loss_sum = 0.0
     loss_count = 0
+    best_eval_loss = float("inf")
 
     data_iter = iter(train_loader)
 
@@ -380,13 +477,20 @@ def train(config: dict):
             loss_sum = 0.0
             loss_count = 0
 
-        # 定期验证
+        # 定期验证（并在刷新最优指标时保存 best 检查点）
         if global_step % eval_steps == 0:
             eval_loss = evaluate(model, test_loader, device)
             print(
                 f"  Step {global_step}/{max_steps} "
                 f"Eval Loss={eval_loss:.4f}"
             )
+            if eval_loss < best_eval_loss:
+                best_eval_loss = eval_loss
+                best_path = output_dir / "best"
+                best_path.mkdir(parents=True, exist_ok=True)
+                model.save_pretrained(best_path)
+                processor.save_pretrained(best_path)
+                print(f"  更新最优检查点 (Eval Loss={best_eval_loss:.4f}): {best_path}")
 
         # 保存
         if global_step % save_steps == 0:
@@ -419,7 +523,6 @@ def apply_smoke_test(config: dict) -> dict:
     training["logging_steps"] = 1
     training["eval_steps"] = 1000  # 冒烟测试不触发验证，仅检查损失是否正常
     training["save_steps"] = 10000  # 不触发保存
-    training["max_seq_length"] = 1024
     training["output_dir"] = "outputs/smoke_test"
     config.setdefault("_smoke_test", True)
     return config
@@ -447,7 +550,7 @@ if __name__ == "__main__":
         config = apply_smoke_test(config)
         print("=" * 50)
         print("SMOKE TEST 模式已启用")
-        print("  batch_size=2, epochs=1, 无梯度累积")
+        print("  batch_size=1, max_steps=3, 无梯度累积")
         print("  仅用于验证代码链路，不产生可用模型")
         print("=" * 50)
     train(config)

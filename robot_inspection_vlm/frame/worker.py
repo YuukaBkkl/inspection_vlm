@@ -40,7 +40,8 @@ class CaptureWorker:
                  capture_done: threading.Event,
                  pace_realtime: bool = True,
                  stats: PipelineStats | None = None,
-                 selector: BaseSelector | None = None) -> None:
+                 selector: BaseSelector | None = None,
+                 model_ready: threading.Event | None = None) -> None:
         self._source = source
         self._sampler = sampler
         self._selector = selector
@@ -49,9 +50,19 @@ class CaptureWorker:
         self._capture_done = capture_done
         self._pace_realtime = pace_realtime #是否让视频流模拟实时流
         self._stats = stats
+        self._model_ready = model_ready
 
     def run(self) -> None:
-        """线程主循环：open -> 读帧 -> 节拍对齐 -> 采样 -> 筛选 -> 入队，直到 EOF 或 stop。"""
+        """线程主循环：等待模型就绪 -> open -> 读帧 -> 节拍对齐 -> 采样 -> 筛选 -> 入队，直到 EOF 或 stop。"""
+        # 等待推理线程完成模型加载，避免加载期间采集线程提前入队导致队列积压或早期丢帧
+        if self._model_ready is not None:
+            while not self._stop_event.is_set():
+                if self._model_ready.wait(timeout=0.1):
+                    break
+            if self._stop_event.is_set():
+                self._capture_done.set()
+                return
+
         try:
             self._source.open()
             if self._stats:
@@ -66,11 +77,13 @@ class CaptureWorker:
                     self._stats.record_capture()
 
                 # 实时节拍对齐：本地视频高速读完时按 video_sec 对齐墙钟
+                # 使用 stop_event.wait 替代 time.sleep，确保 stop() 时可立即唤醒退出
                 if self._pace_realtime and frame.video_sec is not None:
                     expected = start_wall + frame.video_sec  # ← 绝对时间点，不是"当前时间 + X"
                     now = time.perf_counter()           # ← 当前墙钟
                     if expected > now:
-                        time.sleep(expected - now)  # ← 睡到 expected 那个时刻
+                        if self._stop_event.wait(timeout=expected - now):
+                            break
 
                 if self._sampler is not None and not self._sampler.should_sample(frame):
                     continue

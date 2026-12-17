@@ -1,0 +1,75 @@
+# SmolVLM-256M LoRA2 微调配置（绝缘子缺陷诊断 — ROI 裁剪版）
+
+# ============================================================
+# 模型配置
+# ============================================================
+model:
+  model_path: "../models/SmolVLM-256M-Instruct"
+  dtype: "bfloat16"
+  attn_implementation: "sdpa"
+
+# ============================================================
+# Processor 自适应重配（4 档 [512, 1024, 1536, 2048]，与推理流水线对齐）
+# ============================================================
+processor:
+  adaptive: true
+  min_longest_edge: 512
+  max_longest_edge: 2048
+  step: 512
+  max_image_size_longest_edge: 512
+
+# ============================================================
+# LoRA 配置
+# ============================================================
+lora:
+  r: 8
+  lora_alpha: 16
+  lora_dropout: 0.15
+  bias: "none"
+  init_lora_weights: true
+
+  language_targets:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+  vision_targets:
+    - "out_proj"
+    - "fc1"
+    - "fc2"
+
+# ============================================================
+# 数据集配置
+# ============================================================
+data:
+  dataset_root: "data/insulator_defect"
+  train_annotations: "data/insulator_defect/annotations/train.jsonl"
+  valid_annotations: "data/insulator_defect/annotations/valid.jsonl"
+  image_root: "data/insulator_defect"
+
+# ============================================================
+# 训练超参数
+# ============================================================
+training:
+  learning_rate: 5.0e-5
+  batch_size: 2
+  gradient_accumulation_steps: 2
+  # 1312 条样本，有效 batch=4 约 328 步/epoch，650 步 ≈ 2 epochs
+  max_steps: 650
+  # 4 档自适应下 17 tiles 约 1100+ tokens，设为 1536 防止截断 response
+  max_seq_length: 1536
+  warmup_steps: 30
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  logging_steps: 10
+  eval_steps: 100
+  save_steps: 200
+  output_dir: "outputs/lora_insulator"
+  num_workers: 0
+
+device:
+  auto: true

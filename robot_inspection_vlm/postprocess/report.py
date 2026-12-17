@@ -39,7 +39,10 @@ SUMMARY_LABELS = {
     "keyframe_fps": "关键帧 FPS",
     "selector_fps": "selector 处理 FPS",
     "selector_kept": "关键帧数",
-    "inference_count": "成功推理帧数",
+    "detector_latency_avg_ms": "YOLO-seg 平均耗时 (ms)",
+    "insulator_frames": "检出绝缘子帧数",
+    "roi_count": "检出 ROI 总数",
+    "inference_count": "成功推理次数",
     "inference_latency_avg_sec": "平均推理耗时 (s)",
     "e2e_latency_avg_sec": "平均端到端延迟 (s)",
     "queue_wait_avg_sec": "平均队列等待 (s)",
@@ -91,7 +94,7 @@ class ReportWriter:
 
     def on_result(self, record: dict, frame: FrameItem) -> None:
         """推理回调：保存证据帧 -> 补证据路径 -> 追加 JSONL -> 收集记录。"""
-        evidence_rel = self._save_evidence(frame)
+        evidence_rel = self._save_evidence(frame, record)
         record["evidence_image"] = evidence_rel
         self._append(record)
         self._records.append(record)
@@ -125,9 +128,11 @@ class ReportWriter:
         with open(self._results_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
-    def _save_evidence(self, frame: FrameItem) -> str:
-        """保存证据帧为 JPEG，返回相对 run_dir 的路径；失败返回空串。"""
-        filename = f"{EVIDENCE_PREFIX}{frame.frame_id:06d}.jpg"
+    def _save_evidence(self, frame: FrameItem, record: dict | None = None) -> str:
+        """保存证据帧/ROI 为 JPEG，返回相对 run_dir 的路径；失败返回空串。"""
+        roi_idx = record.get("roi_index") if record else None
+        suffix = f"_roi_{roi_idx}" if roi_idx is not None else ""
+        filename = f"{EVIDENCE_PREFIX}{frame.frame_id:06d}{suffix}.jpg"
         path = self._evidence_dir / filename
         ok = cv2.imwrite(
             str(path), frame.image,
@@ -161,8 +166,8 @@ class ReportWriter:
             lines.append("本次运行未保留关键帧。")
         else:
             lines += [
-                "| # | 帧号 | 视频时间 (s) | 推理耗时 (s) | 证据图 | 模型输出摘要 |",
-                "| --- | --- | --- | --- | --- | --- |",
+                "| # | 帧号 | 任务 | 视频时间 (s) | 推理耗时 (s) | 证据图 | 模型输出摘要 |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
             ]
             for idx, record in enumerate(self._records, 1):
                 evidence = record.get("evidence_image", "")
@@ -174,7 +179,8 @@ class ReportWriter:
                     f"{video_sec:.2f}" if isinstance(video_sec, (int, float)) else "-"
                 )
                 lines.append(
-                    f"| {idx} | {record.get('frame_id', '-')} | {video_sec_text} | "
+                    f"| {idx} | {record.get('frame_id', '-')} | "
+                    f"{_cell(record.get('task', '-'))} | {video_sec_text} | "
                     f"{record.get('inference_latency_sec', '-')} | {evidence_link} | "
                     f"{_cell(_preview(record.get('text', '')))} |"
                 )
